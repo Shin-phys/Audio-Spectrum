@@ -2824,22 +2824,22 @@
         const cv = (target==='wave') ? cvWave : cvSpec;
         const p = canvasPosFromEvent(ev, cv);
 
-        // ダブルタップ：全体表示に戻し、選んだ点も外す
         const now = performance.now();
         const lt = lastTap[target];
         const ddx = ev.clientX - lt.x, ddy = ev.clientY - lt.y;
-        if (now - lt.t < 320 && (ddx*ddx + ddy*ddy) < 24*24){
+        if (appState === State.PAUSED && mode === Mode.PICK){
+          // 2点選択モード：タップはすべて A/B の選択に使う（近い 2 点を続けて選べるよう、ダブルタップとはみなさない）
+          const pt = (target==='wave') ? pickWaveAtCanvas(p.x,p.y) : pickSpecAtCanvas(p.x,p.y);
+          if (pt) cycleAB(target, pt);
+          lt.t = 0;
+        } else if (now - lt.t < 320 && (ddx*ddx + ddy*ddy) < 24*24){
+          // ダブルタップ：全体表示に戻し、選んだ点も外す
           if (target === 'wave'){ resetWaveZoom(); pin.wave = null; }
           else { resetSpecZoom(); pin.spec = null; }
           lt.t = 0;
         } else {
           lt.t = now; lt.x = ev.clientX; lt.y = ev.clientY;
-          if (appState === State.PAUSED && mode === Mode.PICK){
-            const pt = (target==='wave') ? pickWaveAtCanvas(p.x,p.y) : pickSpecAtCanvas(p.x,p.y);
-            if (pt) cycleAB(target, pt);
-          } else {
-            togglePinAt(target, p.x);
-          }
+          togglePinAt(target, p.x);
         }
         drawOnce();
       }

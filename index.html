@@ -836,6 +836,10 @@
   // mobile double-tap detection
   const lastTap = {wave:{t:0,x:0,y:0}, spec:{t:0,x:0,y:0}};
   const touchTap = {active:false, target:null, pointerId:null, x0:0, y0:0, xLast:0, moved:false, panning:false};
+  // 最後に指で触れた時刻。iPhone／iPad の Safari は、タップのあとにマウスのイベント（mousedown・mouseup・dblclick）も送ってくる。
+  // それを本物のクリックとして扱うと、置いた点がすぐ外れてしまうので、指の操作の直後のマウスイベントは無視する
+  let lastTouchAt = -1e9;
+  const fromTouch = () => performance.now() - lastTouchAt < 1000;
 
 
 
@@ -2438,6 +2442,7 @@
   function onDown(target, ev){
     if (appState === State.STOPPED) return;
     if (ev.sourceCapabilities && ev.sourceCapabilities.firesTouchEvents) return; // 指の操作は別で扱う
+    if (fromTouch()) return; // Safari：タップのあとに送られてくるマウスイベント
     if (ev.button !== 0) return;
     const cv = (target==='wave') ? cvWave : cvSpec;
     const p = canvasPosFromEvent(ev, cv);
@@ -2657,8 +2662,8 @@
   }
 
   // Double click zoom reset (ALWAYS allowed)
-  wrapWave.addEventListener('dblclick', (e) => { resetWaveZoom(); clearOverlay('wave'); drawOnce(); });
-  wrapSpec.addEventListener('dblclick', (e) => { resetSpecZoom(); clearOverlay('spec'); drawOnce(); });
+  wrapWave.addEventListener('dblclick', (e) => { if (fromTouch()) return; resetWaveZoom(); clearOverlay('wave'); drawOnce(); });
+  wrapSpec.addEventListener('dblclick', (e) => { if (fromTouch()) return; resetSpecZoom(); clearOverlay('spec'); drawOnce(); });
 
   // mouse events
   wrapWave.addEventListener('mousemove', (e) => onMove('wave', e));
@@ -2676,6 +2681,7 @@
     if (ev.pointerType === 'mouse') return; // mouse handled above
     // 指の操作から作られるマウスのイベント（mousedown など）を止める（点が二重に置かれないように）
     ev.preventDefault();
+    lastTouchAt = performance.now();
     if (appState === State.STOPPED) return;
 
     const wrap = (target==='wave') ? wrapWave : wrapSpec;
@@ -2813,6 +2819,7 @@
 
   function handlePointerUp(target, ev, cancelled = false){
     if (ev.pointerType === 'mouse') return;
+    lastTouchAt = performance.now();
     if (!pointers.has(ev.pointerId)) return;
 
     // 動かさずに離した＝タップ（ブラウザがスクロールを始めて取り消されたときは何もしない）

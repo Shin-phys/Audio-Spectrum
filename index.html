@@ -105,7 +105,7 @@
       position:relative; width:100%;
       border:1px solid var(--border); border-radius:12px;
       overflow:hidden; background:var(--bg);
-      touch-action: none; /* for custom gestures */
+      touch-action: pan-y; /* 縦の動きはページのスクロールに任せ、横の動き・ピンチ・タップはアプリで扱う */
     }
     /* キャンバスは枠いっぱいに重ねて置き、枠の高さはレイアウトで決める */
     .canvasWrap{height:320px; flex:none}
@@ -328,7 +328,7 @@
         <div class="footer">
           <div class="delta" id="deltaWave">Δ: —</div>
           <div class="small" id="descWave">
-            状態：<span id="waveStateText">停止中</span> / Pause 中にドラッグでズーム、2点選択ができます。
+            状態：<span id="waveStateText">停止中</span> / タップ（クリック）でその点の値、横にドラッグで移動。
           </div>
         </div>
       </section>
@@ -395,7 +395,7 @@
         <div class="footer">
           <div class="delta" id="deltaSpec">Δ: —</div>
           <div class="small" id="descSpec">
-            状態：<span id="specStateText">停止中</span> / Pause 中は一時停止した瞬間のデータで表示します。
+            状態：<span id="specStateText">停止中</span> / タップ（クリック）でその周波数の値、横にドラッグで移動。
           </div>
         </div>
       </section>
@@ -411,8 +411,16 @@
       <div class="small" id="helpLine" style="margin-top:6px">
         <b>操作メモ：</b>
         Startでマイク開始 / Pauseで表示停止（データ保持）/ Resetで完全初期化。
-        Pause中はドラッグでズーム、<span class="kbd">Z</span>で2点選択へ切替。<span class="kbd">Esc</span>でカーソル情報とA/B解除。
         CSVはPause中のみ（<span class="kbd">V</span>）。
+      </div>
+      <div class="small" style="margin-top:6px">
+        <b>グラフの操作（測定中も使えます）：</b>
+        タップ（クリック）＝その点の値を表示（もう一度タップで消す。スペクトルは近くのピークに合わせる）／
+        1 本指で横にドラッグ（マウスはドラッグ）＝横に移動／
+        2 本指でつまむ・広げる（マウスはホイール、Shift＋ドラッグで範囲を囲む）＝拡大・縮小／
+        ダブルタップ（ダブルクリック）＝全体表示。
+        縦に指を動かすとページがスクロールします。
+        2 点の差を測るときは Pause して「2点選択へ」（<span class="kbd">Z</span>）。<span class="kbd">Esc</span> で選んだ点と A/B を解除。
       </div>
       <div class="small" style="margin-top:6px">
         <b>音の大きさ（dB）：</b>マイクに入る最大の大きさの正弦波を 0 dB とした値（dBFS）です。騒音計の dB とは基準が違うので、
@@ -808,6 +816,8 @@
 
   const ABWave = {A:null, B:null}; // {tms, amp}
   const ABSpec = {A:null, B:null}; // {hz, val}
+  // タップ（クリック）して選んだ点。周波数・時刻だけを覚え、値は表示のたびにいまのデータから読む
+  const pin = {wave:null, spec:null}; // wave:{tms}, spec:{hz}
 
   // Interaction
   let rafId = 0;
@@ -825,7 +835,7 @@
   let gesture = null; // {target,startDist, startCenter, startZoom}
   // mobile double-tap detection
   const lastTap = {wave:{t:0,x:0,y:0}, spec:{t:0,x:0,y:0}};
-  const touchTap = {active:false, target:null, pointerId:null, x0:0, y0:0, moved:false};
+  const touchTap = {active:false, target:null, pointerId:null, x0:0, y0:0, xLast:0, moved:false, panning:false};
 
 
 
@@ -1429,6 +1439,7 @@
   // Esc clears cursor + AB both
   function escClear(){
     clearAllCursorsAB();
+    pin.wave = null; pin.spec = null;
     drawOnce();
   }
 
@@ -1807,6 +1818,18 @@
 
     // A/B
     drawWaveAB(ctx, c, padL, padT, pw, ph, xMin, xMax, yMin, yMax);
+
+    // タップ（クリック）して選んだ点：時刻と振幅（倍率をかける前の値。フルスケール = 1）
+    if (pin.wave && snapWave){
+      const x = padL + (pin.wave.tms - xMin)/(xMax-xMin) * pw;
+      const idx = Math.round(pin.wave.tms / (1000 / sampleRate));
+      if (idx >= 0 && idx < snapWave.length && x >= padL - 1 && x <= padL + pw + 1){
+        const a = snapWave[idx];
+        const y = padT + (1 - (clamp(a * gWave, yMin, yMax) - yMin)/(yMax-yMin)) * ph;
+        const lines = [`${pin.wave.tms.toFixed(2)} ms`, `振幅 ${Number(a.toPrecision(3)).toString().replace('-', '−')}`];
+        drawPinLabel(ctx, c, x, y, padT, ph, w, lines);
+      }
+    }
   }
 
   function spanDigits(span){
@@ -2117,6 +2140,19 @@
 
     // A/B
     drawSpecAB(ctx, c, padL, padT, pw, ph, x0, x1, yMin, yMax);
+
+    // タップ（クリック）して選んだ点：周波数と大きさ（測定中は値が時々刻々と変わる）
+    if (pin.spec){
+      const idx = Math.round((pin.spec.hz - fStart) / step);
+      const x = padL + (pin.spec.hz - x0)/(x1-x0) * pw;
+      if (idx >= 0 && idx < yArr.length && x >= padL - 1 && x <= padL + pw + 1){
+        const v = yArr[idx];
+        const y = padT + (1 - (clamp(v, yMin, yMax) - yMin)/(yMax-yMin)) * ph;
+        const db = fmtDb(toDb(data.amp[idx]));
+        const lines = [`${pin.spec.hz.toFixed(1)} Hz`, (yMode === 'norm') ? `${db} dB（${v.toFixed(0)}%）` : `${db} dB`];
+        drawPinLabel(ctx, c, x, y, padT, ph, w, lines);
+      }
+    }
   }
 
   function drawSpecAB(ctx, c, padL, padT, pw, ph, xMin, xMax, yMin, yMax){
@@ -2270,6 +2306,110 @@
 
   const tapPick = {active:false, target:null, x0:0, y0:0, moved:false};
 
+  // ---------- 選んだ点（タップ／クリック） ----------
+  function plotGeom(target){
+    const cv = (target==='wave') ? cvWave : cvSpec;
+    const pad = (target==='wave') ? {L:64, R:18, T:42, B:36} : {L:70, R:18, T:58, B:36};
+    const rect = cv.getBoundingClientRect();
+    const k = rect.width > 0 ? cv.width / rect.width : 1; // CSS px → キャンバスの px
+    return {cv, k, L:pad.L, T:pad.T, pw: cv.width - pad.L - pad.R, ph: cv.height - pad.T - pad.B};
+  }
+
+  // その位置に点を置く（すでに置いた点の近くなら外す）。置けたら true
+  function togglePinAt(target, px){
+    const g = plotGeom(target);
+    if (px < g.L || px > g.L + g.pw) return false;
+    if (target === 'spec'){
+      const data = getSpectrumDisplayData();
+      if (!data) return false;
+      const {fStart, step, amp, x0, x1, i0, i1} = data;
+      if (pin.spec){
+        const xp = g.L + (pin.spec.hz - x0)/(x1-x0) * g.pw;
+        if (Math.abs(xp - px) < 12*g.k){ pin.spec = null; return true; }
+      }
+      const hz = x0 + ((px - g.L)/g.pw) * (x1 - x0);
+      const idx = clamp(Math.round((hz - fStart)/step), i0, i1);
+      // 指でピークをぴったり押さえるのは難しいので、±10 px の中で最も大きい点に吸い寄せる
+      // （範囲の端が最大のとき＝ピークではなく坂の途中なので、吸い寄せない）
+      const span = Math.max(1, Math.round((10*g.k / g.pw) * (x1 - x0) / step));
+      const a = Math.max(i0, idx - span), b = Math.min(i1, idx + span);
+      let best = idx;
+      for (let i=a;i<=b;i++) if (amp[i] > amp[best]) best = i;
+      if ((best === a && a > i0) || (best === b && b < i1)) best = idx;
+      pin.spec = {hz: fStart + best*step};
+      return true;
+    }
+    const xMin = (waveZoom.active ? waveZoom.x0 : 0) * 1000;
+    const xMax = (waveZoom.active ? waveZoom.x1 : waveWindowSec) * 1000;
+    if (pin.wave){
+      const xp = g.L + (pin.wave.tms - xMin)/(xMax-xMin) * g.pw;
+      if (Math.abs(xp - px) < 12*g.k){ pin.wave = null; return true; }
+    }
+    pin.wave = {tms: xMin + ((px - g.L)/g.pw) * (xMax - xMin)};
+    return true;
+  }
+
+  // 点のところに縦線と値の札を描く
+  function drawPinLabel(ctx, c, x, y, padT, ph, w, lines){
+    const k = Math.max(1, devicePixelRatio || 1);
+    ctx.save();
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 1.5 * k;
+    ctx.setLineDash([5*k, 4*k]);
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke();
+    ctx.setLineDash([]);
+    if (Number.isFinite(y)){
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath(); ctx.arc(x, y, 5*k, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.font = `bold ${Math.round(13*k)}px system-ui, sans-serif`;
+    const lh = Math.round(17*k);
+    const bw = Math.max(...lines.map(t => ctx.measureText(t).width)) + 12*k;
+    const bh = lines.length * lh + 8*k;
+    const left = (x + 8*k + bw > w - 4*k) ? x - 8*k - bw : x + 8*k;
+    const top = padT + 6*k;
+    ctx.fillStyle = (c.bg || '#fff');
+    ctx.globalAlpha = 0.92;
+    ctx.fillRect(left, top, bw, bh);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 1*k;
+    ctx.strokeRect(left, top, bw, bh);
+    ctx.fillStyle = c.fg;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    lines.forEach((t, i) => ctx.fillText(t, left + 6*k, top + 5*k + i*lh));
+    ctx.restore();
+  }
+
+  // ホイール：カーソルの位置を中心に横方向を拡大・縮小
+  function wheelZoom(target, ev){
+    const cv = (target==='wave') ? cvWave : cvSpec;
+    const g = plotGeom(target);
+    const p = canvasPosFromEvent(ev, cv);
+    const nx = clamp((p.x - g.L)/g.pw, 0, 1);
+    const f = Math.exp(ev.deltaY * 0.0015);
+    if (target === 'spec'){
+      const minAll = parseFloat(minHzIn.value), maxAll = parseFloat(maxHzIn.value);
+      const b0 = specZoom.active ? specZoom.x0 : minAll, b1 = specZoom.active ? specZoom.x1 : maxAll;
+      const center = lerp(b0, b1, nx);
+      const span = Math.max(2, (b1 - b0) * f);
+      if (span >= maxAll - minAll){ resetSpecZoom(); return; }
+      let n0 = center - nx*span;
+      n0 = clamp(n0, minAll, maxAll - span);
+      specZoom.active = true; specZoom.x0 = n0; specZoom.x1 = n0 + span;
+    } else {
+      const b0 = waveZoom.active ? waveZoom.x0 : 0, b1 = waveZoom.active ? waveZoom.x1 : waveWindowSec;
+      const center = lerp(b0, b1, nx);
+      const span = Math.max(0.0005, (b1 - b0) * f);
+      if (span >= waveWindowSec && !(waveZoom.active && Math.abs(waveZoom.y1 - waveZoom.y0 - 2) > 1e-6)){ resetWaveZoom(); return; }
+      let n0 = clamp(center - nx*span, 0, Math.max(0, waveWindowSec - span));
+      const y0 = waveZoom.active ? waveZoom.y0 : -1, y1 = waveZoom.active ? waveZoom.y1 : 1;
+      waveZoom.active = true; waveZoom.x0 = n0; waveZoom.x1 = Math.min(waveWindowSec, n0 + span);
+      waveZoom.y0 = y0; waveZoom.y1 = y1;
+    }
+  }
+
   function onMove(target, ev){
     if (appState !== State.PAUSED) return;
     if (drag.active) return;
@@ -2293,14 +2433,16 @@
     }
   }
 
-    function onDown(target, ev){
-    const isShift = ev.shiftKey;
-    if (appState !== State.PAUSED) return;
+  // マウス：クリック＝点を選ぶ、ドラッグ＝横に移動、Shift＋ドラッグ＝範囲ズーム、ホイール＝拡大縮小
+  // （測定中も使える。2点選択モード（Pause 中）ではクリックで A/B）
+  function onDown(target, ev){
+    if (appState === State.STOPPED) return;
+    if (ev.sourceCapabilities && ev.sourceCapabilities.firesTouchEvents) return; // 指の操作は別で扱う
+    if (ev.button !== 0) return;
+    const cv = (target==='wave') ? cvWave : cvSpec;
+    const p = canvasPosFromEvent(ev, cv);
 
-    // 2点選択モード：ドラッグではなく「クリックして離す」で点を確定
-    if (mode === Mode.PICK){
-      const cv = (target==='wave') ? cvWave : cvSpec;
-      const p = canvasPosFromEvent(ev, cv);
+    if (appState === State.PAUSED && mode === Mode.PICK){
       tapPick.active = true;
       tapPick.target = target;
       tapPick.x0 = p.x;
@@ -2309,19 +2451,16 @@
       return;
     }
 
-    // ズームモード：ドラッグ開始
-    if (mode === Mode.ZOOM){
-      drag.active = true;
-      drag.kind = isShift ? 'pan' : 'zoom';
-      drag.target = target;
-      const p = (target==='wave') ? canvasPosFromEvent(ev, cvWave) : canvasPosFromEvent(ev, cvSpec);
-      drag.x0 = drag.x1 = p.x;
-      drag.y0 = drag.y1 = p.y;
-      if (!isShift) drawOverlayRect(target, drag.x0, drag.y0, drag.x1, drag.y1);
-    }
+    drag.active = true;
+    drag.kind = ev.shiftKey ? 'zoom' : 'pan';
+    drag.target = target;
+    drag.moved = false;
+    drag.x0 = drag.x1 = p.x;
+    drag.y0 = drag.y1 = p.y;
+    ev.preventDefault();
   }
 
-    function onUp(target, ev){
+  function onUp(target, ev){
     // tap-pick (PICKモード)
     if (tapPick.active && tapPick.target === target){
       const cv = (target==='wave') ? cvWave : cvSpec;
@@ -2342,22 +2481,21 @@
     }
 
     if (!drag.active || drag.target !== target) return;
-
-    const p = (target==='wave') ? canvasPosFromEvent(ev, cvWave) : canvasPosFromEvent(ev, cvSpec);
-    drag.x1 = p.x; drag.y1 = p.y;
-
-    if (drag.kind === 'zoom'){
-      applyZoomFromRect(target, drag.x0, drag.y0, drag.x1, drag.y1);
-    } else {
-      applyPanFromDrag(target, drag.x0, drag.y0, drag.x1, drag.y1);
-    }
-
+    const cv = (target==='wave') ? cvWave : cvSpec;
+    const p = canvasPosFromEvent(ev, cv);
     drag.active = false;
+
+    if (!drag.moved){
+      // 動かさずに離した＝クリック：点を選ぶ
+      togglePinAt(target, drag.x0);
+    } else if (drag.kind === 'zoom'){
+      applyZoomFromRect(target, drag.x0, drag.y0, p.x, p.y);
+    }
     clearOverlay(target);
     drawOnce();
   }
 
-    function onDrag(target, ev){
+  function onDrag(target, ev){
     // tap-pick の移動判定（少しでもドラッグしたら pick をキャンセル）
     if (tapPick.active && tapPick.target === target){
       const cv = (target==='wave') ? cvWave : cvSpec;
@@ -2368,10 +2506,19 @@
     }
 
     if (!drag.active || drag.target !== target) return;
-    const p = (target==='wave') ? canvasPosFromEvent(ev, cvWave) : canvasPosFromEvent(ev, cvSpec);
-    drag.x1 = p.x; drag.y1 = p.y;
+    const cv = (target==='wave') ? cvWave : cvSpec;
+    const p = canvasPosFromEvent(ev, cv);
+    const g = plotGeom(target);
+    if (!drag.moved && Math.hypot(p.x - drag.x0, p.y - drag.y0) > 5*g.k) drag.moved = true;
+    if (!drag.moved) return;
     if (drag.kind === 'zoom'){
+      drag.x1 = p.x; drag.y1 = p.y;
       drawOverlayRect(target, drag.x0, drag.y0, drag.x1, drag.y1);
+    } else {
+      // 横に移動（動いた分だけ少しずつ）
+      applyPanFromDrag(target, drag.x1, 0, p.x, 0);
+      drag.x1 = p.x;
+      drawOnce();
     }
   }
 
@@ -2522,77 +2669,75 @@
   window.addEventListener('mousemove', (e) => { onDrag('wave', e); onDrag('spec', e); });
 
   // Pointer events for touch gestures
-    function handlePointerDown(target, ev){
+  // 1 本指：タップ＝点を選ぶ（2点選択モードでは A/B）、横にドラッグ＝横に移動
+  // 2 本指：つまむ・広げる＝拡大・縮小　／　ダブルタップ＝全体表示
+  // 縦の動きはページのスクロールに任せる（touch-action: pan-y）
+  function handlePointerDown(target, ev){
     if (ev.pointerType === 'mouse') return; // mouse handled above
+    // 指の操作から作られるマウスのイベント（mousedown など）を止める（点が二重に置かれないように）
     ev.preventDefault();
+    if (appState === State.STOPPED) return;
 
     const wrap = (target==='wave') ? wrapWave : wrapSpec;
-    wrap.setPointerCapture(ev.pointerId);
-
-    // register pointer
     pointers.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
 
-    // PICKモード（Pause中のみ）：単指タップでA/B選択
-    if (appState === State.PAUSED && mode === Mode.PICK){
-      // pinch になったらキャンセルするので、まずは候補として保持
-      if (pointers.size === 1){
-        touchTap.active = true;
-        touchTap.target = target;
-        touchTap.pointerId = ev.pointerId;
-        touchTap.x0 = ev.clientX;
-        touchTap.y0 = ev.clientY;
-        touchTap.moved = false;
-      } else {
-        // 2本指以上になったらタップ候補はキャンセル
-        touchTap.active = false;
-      }
+    if (pointers.size === 1){
+      touchTap.active = true;
+      touchTap.target = target;
+      touchTap.pointerId = ev.pointerId;
+      touchTap.x0 = touchTap.xLast = ev.clientX;
+      touchTap.y0 = ev.clientY;
+      touchTap.moved = false;
+      touchTap.panning = false;
       return;
     }
 
-    // ZOOMモード：2本指ピンチ開始（Pause中のみ）
     if (pointers.size === 2){
-      // start pinch gesture（Pause中のズームモードのみ有効）
-      if (appState !== State.PAUSED || mode !== Mode.ZOOM){
-        gesture = null;
-        return;
-      }
-      // cancel any residual tap
+      // 2 本指になったらタップ・横移動は取り消してピンチへ
       touchTap.active = false;
-
+      try { wrap.setPointerCapture(ev.pointerId); } catch { /* 取れなくても続ける */ }
       const pts = [...pointers.values()];
-      const dx = pts[1].x - pts[0].x;
-      const dy = pts[1].y - pts[0].y;
-      const dist = Math.hypot(dx, dy);
-      const cx = (pts[0].x + pts[1].x) / 2;
-      const cy = (pts[0].y + pts[1].y) / 2;
-
       gesture = {
         target,
-        startDist: dist,
-        startCenter: {x: cx, y: cy},
+        startDist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        startCenter: {x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2},
         startWaveZoom: {...waveZoom},
         startSpecZoom: {...specZoom},
       };
     }
   }
-    function handlePointerMove(target, ev){
+
+  function handlePointerMove(target, ev){
     if (ev.pointerType === 'mouse') return;
     if (!pointers.has(ev.pointerId)) return;
-    ev.preventDefault();
     pointers.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
 
-    // PICKモード：タップ候補の移動量を監視（動いたらキャンセル）
-    if (touchTap.active && touchTap.pointerId === ev.pointerId){
+    // 1 本指：一定以上動いたらタップではない。横向きの動きなら横移動
+    if (touchTap.active && touchTap.pointerId === ev.pointerId && pointers.size === 1){
       const dx = ev.clientX - touchTap.x0;
       const dy = ev.clientY - touchTap.y0;
-      if ((dx*dx + dy*dy) > (12*12)) touchTap.moved = true;
+      if (!touchTap.moved && (dx*dx + dy*dy) > (8*8)){
+        touchTap.moved = true;
+        touchTap.panning = Math.abs(dx) > Math.abs(dy);
+        if (touchTap.panning){
+          const wrap = (target==='wave') ? wrapWave : wrapSpec;
+          try { wrap.setPointerCapture(ev.pointerId); } catch { /* 取れなくても続ける */ }
+        }
+      }
+      if (touchTap.panning){
+        ev.preventDefault();
+        const cv = (target==='wave') ? cvWave : cvSpec;
+        const a = canvasPosFromEvent({clientX: touchTap.xLast, clientY: ev.clientY}, cv);
+        const b = canvasPosFromEvent(ev, cv);
+        applyPanFromDrag(target, a.x, 0, b.x, 0);
+        touchTap.xLast = ev.clientX;
+        drawOnce();
+      }
+      return;
     }
 
-
     if (pointers.size === 2 && gesture && gesture.target === target){
-      if (appState !== State.PAUSED) return;
-      if (mode !== Mode.ZOOM) return;
-
+      ev.preventDefault();
       const pts = [...pointers.values()];
       const dx = pts[1].x - pts[0].x;
       const dy = pts[1].y - pts[0].y;
@@ -2612,10 +2757,9 @@
         const baseY0 = z0.active ? Math.min(z0.y0,z0.y1) : -1;
         const baseY1 = z0.active ? Math.max(z0.y0,z0.y1) : 1;
 
-        const spanX = (baseX1 - baseX0) / scale;
+        const spanX = Math.min(waveWindowSec, (baseX1 - baseX0) / scale);
         const spanY = (baseY1 - baseY0) / scale;
 
-        // anchor around center in plot space
         const rect = wrapWave.getBoundingClientRect();
         const nx = (cx - rect.left) / rect.width;
         const ny = (cy - rect.top) / rect.height;
@@ -2626,118 +2770,95 @@
         let nx0 = centerX - spanX/2;
         let nx1 = centerX + spanX/2;
 
-        // pan from finger movement (approx)
         const dxs = -(panX / rect.width) * (baseX1 - baseX0);
         const dys =  (panY / rect.height) * (baseY1 - baseY0);
-
         nx0 += dxs; nx1 += dxs;
 
-        // constrain x to [0, window]
-        const minAll = 0, maxAll = waveWindowSec;
-        const span = nx1 - nx0;
-        const shift = clamp(nx0, minAll, maxAll-span) - nx0;
+        const shift = clamp(nx0, 0, waveWindowSec - (nx1 - nx0)) - nx0;
         nx0 += shift; nx1 += shift;
-
-        const ny0 = (centerY - spanY/2) + dys;
-        const ny1 = (centerY + spanY/2) + dys;
 
         waveZoom.active = true;
         waveZoom.x0 = clamp(nx0, 0, waveWindowSec);
         waveZoom.x1 = clamp(nx1, 0, waveWindowSec);
-        waveZoom.y0 = ny0;
-        waveZoom.y1 = ny1;
-
+        waveZoom.y0 = (centerY - spanY/2) + dys;
+        waveZoom.y1 = (centerY + spanY/2) + dys;
         drawOnce();
       } else {
         // spectrum: pinch zoom x, pan x
         const z0 = gesture.startSpecZoom;
-        const baseX0 = z0.active ? z0.x0 : parseFloat(minHzIn.value);
-        const baseX1 = z0.active ? z0.x1 : parseFloat(maxHzIn.value);
+        const minAll = parseFloat(minHzIn.value);
+        const maxAll = parseFloat(maxHzIn.value);
+        const baseX0 = z0.active ? z0.x0 : minAll;
+        const baseX1 = z0.active ? z0.x1 : maxAll;
         const rect = wrapSpec.getBoundingClientRect();
         const nx = (cx - rect.left) / rect.width;
         const centerX = lerp(baseX0, baseX1, clamp(nx,0,1));
-        const spanX = (baseX1 - baseX0) / scale;
+        const spanX = Math.min(maxAll - minAll, (baseX1 - baseX0) / scale);
 
         let nx0 = centerX - spanX/2;
         let nx1 = centerX + spanX/2;
-
         const dHz = -(panX / rect.width) * (baseX1 - baseX0);
         nx0 += dHz; nx1 += dHz;
 
-        // clamp within base range inputs
-        const minAll = parseFloat(minHzIn.value);
-        const maxAll = parseFloat(maxHzIn.value);
-        const span = nx1 - nx0;
-        const shift = clamp(nx0, minAll, maxAll-span) - nx0;
+        const shift = clamp(nx0, minAll, maxAll - (nx1 - nx0)) - nx0;
         nx0 += shift; nx1 += shift;
 
         specZoom.active = true;
         specZoom.x0 = nx0;
         specZoom.x1 = nx1;
-
         drawOnce();
       }
     }
   }
-    function handlePointerUp(target, ev){
-    if (ev.pointerType === 'mouse') return;
-    ev.preventDefault();
 
-    // PICKモード（Pause中のみ）：指を離したときに点を確定
-    if (touchTap.active && touchTap.pointerId === ev.pointerId && touchTap.target === target){
+  function handlePointerUp(target, ev, cancelled = false){
+    if (ev.pointerType === 'mouse') return;
+    if (!pointers.has(ev.pointerId)) return;
+
+    // 動かさずに離した＝タップ（ブラウザがスクロールを始めて取り消されたときは何もしない）
+    if (!cancelled && touchTap.active && touchTap.pointerId === ev.pointerId && touchTap.target === target){
       const dx = ev.clientX - touchTap.x0;
       const dy = ev.clientY - touchTap.y0;
-      const moved = touchTap.moved || (dx*dx + dy*dy) > (12*12);
-      touchTap.active = false;
-
-      if (!moved && appState === State.PAUSED && mode === Mode.PICK){
+      const moved = touchTap.moved || (dx*dx + dy*dy) > (8*8);
+      if (!moved){
         const cv = (target==='wave') ? cvWave : cvSpec;
         const p = canvasPosFromEvent(ev, cv);
-        const pt = (target==='wave') ? pickWaveAtCanvas(p.x,p.y) : pickSpecAtCanvas(p.x,p.y);
-        if (pt){
-          cycleAB(target, pt);
-          drawOnce();
+
+        // ダブルタップ：全体表示に戻し、選んだ点も外す
+        const now = performance.now();
+        const lt = lastTap[target];
+        const ddx = ev.clientX - lt.x, ddy = ev.clientY - lt.y;
+        if (now - lt.t < 320 && (ddx*ddx + ddy*ddy) < 24*24){
+          if (target === 'wave'){ resetWaveZoom(); pin.wave = null; }
+          else { resetSpecZoom(); pin.spec = null; }
+          lt.t = 0;
+        } else {
+          lt.t = now; lt.x = ev.clientX; lt.y = ev.clientY;
+          if (appState === State.PAUSED && mode === Mode.PICK){
+            const pt = (target==='wave') ? pickWaveAtCanvas(p.x,p.y) : pickSpecAtCanvas(p.x,p.y);
+            if (pt) cycleAB(target, pt);
+          } else {
+            togglePinAt(target, p.x);
+          }
         }
-      }
-      // ここで return しない：ダブルタップ判定やポインタ管理は続行
-    }
-
-// double-tap to reset zoom (mobile)
-    if (ev.pointerType === 'touch'){
-      const now = performance.now();
-      const r = ((target === 'wave') ? wrapWave : wrapSpec).getBoundingClientRect();
-      const x = ev.clientX - r.left;
-      const y = ev.clientY - r.top;
-
-      const lt = lastTap[target];
-      const dt = now - lt.t;
-      const dx = x - lt.x;
-      const dy = y - lt.y;
-      if (dt > 0 && dt < 320 && (dx*dx + dy*dy) < 18*18){
-        // treat as double tap
-        if (target === 'wave') resetWaveZoom();
-        else resetSpecZoom();
-        lt.t = 0;
-      } else {
-        lt.t = now; lt.x = x; lt.y = y;
+        drawOnce();
       }
     }
+    if (touchTap.pointerId === ev.pointerId) touchTap.active = false;
 
     pointers.delete(ev.pointerId);
-    if (pointers.size < 2){
-      gesture = null;
-    }
+    if (pointers.size < 2) gesture = null;
   }
 
   wrapWave.addEventListener('pointerdown', (e) => handlePointerDown('wave', e));
   wrapWave.addEventListener('pointermove', (e) => handlePointerMove('wave', e));
   wrapWave.addEventListener('pointerup', (e) => handlePointerUp('wave', e));
-  wrapWave.addEventListener('pointercancel', (e) => handlePointerUp('wave', e));
+  wrapWave.addEventListener('pointercancel', (e) => handlePointerUp('wave', e, true));
 
   wrapSpec.addEventListener('pointerdown', (e) => handlePointerDown('spec', e));
   wrapSpec.addEventListener('pointermove', (e) => handlePointerMove('spec', e));
   wrapSpec.addEventListener('pointerup', (e) => handlePointerUp('spec', e));
-  wrapSpec.addEventListener('pointercancel', (e) => handlePointerUp('spec', e));
+  wrapSpec.addEventListener('pointercancel', (e) => handlePointerUp('spec', e, true));
 
   // ---------- Pause snapshot correctness (fix: spectrum doesn't change on click) ----------
   // We freeze snapSpec at pause time; click doesn't recalc it.
@@ -2922,8 +3043,9 @@
   }
 
   // ---------- Prevent accidental wheel zoom (explicitly do nothing) ----------
-  wrapWave.addEventListener('wheel', (e) => { e.preventDefault(); }, {passive:false});
-  wrapSpec.addEventListener('wheel', (e) => { e.preventDefault(); }, {passive:false});
+  // ホイール（PC）：横方向の拡大・縮小
+  wrapWave.addEventListener('wheel', (e) => { e.preventDefault(); if (appState !== State.STOPPED){ wheelZoom('wave', e); drawOnce(); } }, {passive:false});
+  wrapSpec.addEventListener('wheel', (e) => { e.preventDefault(); if (appState !== State.STOPPED){ wheelZoom('spec', e); drawOnce(); } }, {passive:false});
 
   // ---------- If user changes y-mode while paused, update AB Δ + peaks + CSV linkage ----------
   // We snapshot on change; AB values remain numeric from old mode.
